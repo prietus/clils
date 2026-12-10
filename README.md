@@ -65,6 +65,15 @@ cargo install --path .
 Or build without installing: `cargo build --release` leaves the binary in
 `target/release/clils`.
 
+On Arch Linux (x86_64 and aarch64) it is in the AUR as
+[`clils-git`](https://aur.archlinux.org/packages/clils-git):
+
+```sh
+paru -S clils-git    # or yay -S clils-git
+```
+
+The same recipe is kept in `packaging/arch/PKGBUILD`.
+
 ## Usage
 
 ```
