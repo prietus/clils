@@ -2,6 +2,10 @@
 name = "clils"
 version = "0.1.0"
 edition = "2024"
+description = "A terminal file browser with thumbnails, mouse support and network locations"
+license = "BSD-3-Clause"
+repository = "https://github.com/prietus/clils"
+readme = "README.md"
 
 [dependencies]
 dirs = "7.0.0"
