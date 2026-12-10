@@ -20,6 +20,10 @@ your terminal.
   the buttons at the bottom are clickable too.
 - **File operations** on one item or a multi-selection: copy, cut, paste, move
   to trash, delete, rename, new folder, compress and extract.
+- **Drag and drop**: drag items onto a folder or onto a part of the path to
+  move them (Ctrl copies), drop files from another application to copy or move
+  them into the current folder, and drag the selection out through a helper
+  window.
 - **Permission aware**: every action is checked first, and when it is not
   allowed a dialog explains why (which folder, its owner and mode). Read-only
   folders are flagged and unreadable items show a padlock.
@@ -45,6 +49,7 @@ These tools are optional; a feature is simply unavailable without its tool:
 | `bsdtar` (libarchive) | compress and extract |
 | `gio` with GVfs (`gvfs`, `gvfs-smb`, `gvfs-nfs`) and its FUSE mount | network locations |
 | `xdg-open` | opening files with the default application |
+| `ripdrag` or `dragon-drop` | dragging files out to other applications |
 
 For real thumbnails your terminal must support sixel (foot, WezTerm…), the kitty graphics protocol (kitty, Ghostty) or iTerm2 inline
 images. Anywhere else clils falls back to half blocks.
@@ -69,6 +74,7 @@ clils [OPTIONS] [FOLDER | ADDRESS]
   -p, --protocol <auto|sixel|kitty|blocks|iterm2>
                             force an image protocol
   --cwd-file <FILE>         on exit, write the last folder to FILE
+  --print-theme             print the built-in theme
   -h, --help                show help
 ```
 
@@ -110,6 +116,8 @@ cl() {
 | `g` | go to a path or network address |
 | `b` / `B` | bookmarks / bookmark the current folder |
 | `u` | disconnect the current network location |
+| `o` | drag the selection out to another application |
+| Mouse drag | move items onto a folder or a part of the path (Ctrl copies) |
 | `~` | home folder |
 | `.` | show hidden files |
 | `s` | change sort order (name, date, size) |
@@ -139,10 +147,42 @@ Things that differ on network folders: automatic reload may not work (use F5),
 thumbnails download whole files, and the trash is usually unavailable (use
 `D`).
 
+## Drag and drop
+
+- **Inside clils**: press on an item (or on one of several marked items) and
+  drag it onto a folder, or onto a part of the path at the top. Releasing moves
+  the items there; hold Ctrl to copy instead.
+- **Into clils**: drop files from another application on the terminal. The
+  terminal passes them on as pasted paths, and clils asks whether to copy or
+  move them into the current folder. This needs a terminal that pastes dropped
+  files as paths or `file://` URIs.
+- **Out of clils**: a terminal program cannot start a drag itself, so `o` opens
+  the selection in a small helper window (`ripdrag` or `dragon-drop`) from
+  which you drag the files wherever you want.
+
+## Theme
+
+The interface uses your terminal's named colors by default, so it follows the
+terminal theme. To change colors, write the built-in theme to a file and edit
+it:
+
+```sh
+mkdir -p ~/.config/clils
+clils --print-theme > ~/.config/clils/theme.toml
+```
+
+The file is commented. `[ui]` sets the interface colors (accent, marked items,
+errors, dimmed text, buttons) and the frame around the item under the cursor;
+each color is a terminal color name, a palette index or `#rrggbb`. `[icons]`
+sets the folder and file-type icon colors, as `#rrggbb`. Every key is optional.
+Changes apply the next time clils starts; a mistake in the file is reported at
+startup and the built-in theme is used.
+
 ## Files
 
 - Thumbnail cache: `~/.cache/clils/thumbs`
 - Bookmarks: `~/.config/clils/bookmarks`
+- Theme: `~/.config/clils/theme.toml`
 
 Pasting never overwrites: a name that already exists gets a ` (copy)` suffix.
 

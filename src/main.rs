@@ -6,6 +6,7 @@ mod entry;
 mod fsops;
 mod icons;
 mod remote;
+mod theme;
 mod thumbs;
 mod ui;
 
@@ -40,9 +41,14 @@ Options:
   -l, --list     start in the compact list view (t switches views)
   --cwd-file <FILE>
                  on exit, write the last folder to FILE (see below)
+  --print-theme  print the built-in theme, to use as a starting point
   -h, --help     show this help
 
 Press ? inside the program to see the key bindings.
+
+Colors can be changed in ~/.config/clils/theme.toml; create it with:
+
+  clils --print-theme > ~/.config/clils/theme.toml
 
 To leave your shell in the folder you were browsing, add this to ~/.zshrc
 or ~/.bashrc and start the browser with `cl`:
@@ -77,6 +83,10 @@ fn parse_args() -> Result<Options, String> {
             }
             "--cwd-file" => {
                 cwd_file = Some(PathBuf::from(args.next().ok_or("missing value for --cwd-file")?));
+            }
+            "--print-theme" => {
+                print!("{}", theme::DEFAULT_TOML);
+                std::process::exit(0);
             }
             "-l" | "--list" => list = true,
             "-p" | "--protocol" => {
@@ -122,6 +132,9 @@ fn main() -> io::Result<()> {
         }
     };
 
+    // Before any drawing: icons and the interface read the theme.
+    let theme_error = theme::load().err();
+
     let mut terminal = ratatui::init();
     // Detection must happen before we start reading events.
     let mut picker = Picker::from_query_stdio().unwrap_or_else(|_| Picker::halfblocks());
@@ -142,6 +155,11 @@ fn main() -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let mut app = App::new(opts.dir, picker, bg, tx);
     app.set_list_view(opts.list);
+    if let Some(e) = theme_error {
+        let mut lines = vec!["The built-in theme is being used because of an error in".to_string()];
+        lines.extend(e.lines().map(str::to_owned));
+        app.alert("Theme not loaded", lines);
+    }
     if let Some(uri) = &opts.uri {
         app.open_uri(uri);
     }

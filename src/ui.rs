@@ -14,9 +14,31 @@ use crate::app::{protocol_name, Action, App, Dialog, PreviewContent, Thumb};
 use crate::entry::{Entry, Sort};
 use crate::fsops;
 
-const ACCENT: Color = Color::Cyan;
-const MARK: Color = Color::Yellow;
-const DIM: Color = Color::DarkGray;
+/// Interface colors of the active theme.
+struct Palette {
+    accent: Color,
+    accent_text: Color,
+    marked: Color,
+    error: Color,
+    success: Color,
+    dim: Color,
+    button: Color,
+    button_text: Color,
+}
+
+fn pal() -> Palette {
+    let ui = &crate::theme::get().ui;
+    Palette {
+        accent: ui.accent.0,
+        accent_text: ui.accent_text.0,
+        marked: ui.marked.0,
+        error: ui.error.0,
+        success: ui.success.0,
+        dim: ui.dim.0,
+        button: ui.button.0,
+        button_text: ui.button_text.0,
+    }
+}
 
 fn intersects(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height
@@ -165,7 +187,7 @@ fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
     let mut spans = vec![Span::raw(" ")];
     let mut x = area.x + 1;
     if clipped {
-        spans.push(Span::styled("… ", Style::new().fg(DIM)));
+        spans.push(Span::styled("… ", Style::new().fg(pal().dim)));
         x += 2;
     }
     let last = segs.len() - 1;
@@ -174,8 +196,10 @@ fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
         if x + w > area.right() {
             break;
         }
-        let style = if i == last {
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+        let style = if app.drop_target() == Some(path.as_path()) {
+            Style::new().fg(pal().accent_text).bg(pal().success)
+        } else if i == last {
+            Style::new().fg(pal().accent).add_modifier(Modifier::BOLD)
         } else {
             Style::new().add_modifier(Modifier::UNDERLINED)
         };
@@ -183,7 +207,7 @@ fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
         spans.push(Span::styled(label, style));
         x += w;
         if i != last {
-            spans.push(Span::styled(SEP, Style::new().fg(DIM)));
+            spans.push(Span::styled(SEP, Style::new().fg(pal().dim)));
             x += SEP.width() as u16;
         }
     }
@@ -191,7 +215,7 @@ fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
     if right_w > 0 && right_w < area.width {
         let r = Rect::new(area.right() - right_w, area.y, right_w, 1);
         f.render_widget(
-            Paragraph::new(right).style(Style::new().fg(Color::White).bg(Color::Red)),
+            Paragraph::new(right).style(Style::new().fg(pal().accent_text).bg(pal().error)),
             r,
         );
     }
@@ -199,7 +223,7 @@ fn draw_breadcrumb(f: &mut Frame, app: &mut App, area: Rect) {
 
 fn type_label(e: &Entry) -> (String, Style) {
     if !e.readable {
-        return ("no access".into(), Style::new().fg(Color::Red));
+        return ("no access".into(), Style::new().fg(pal().error));
     }
     let base = if e.is_dir { "folder" } else { e.mime.as_str() };
     let text = if e.is_symlink {
@@ -207,7 +231,7 @@ fn type_label(e: &Entry) -> (String, Style) {
     } else {
         base.to_string()
     };
-    (text, Style::new().fg(DIM))
+    (text, Style::new().fg(pal().dim))
 }
 
 fn draw_grid(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
@@ -227,7 +251,7 @@ fn draw_grid(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
 
     if app.entries.is_empty() {
         let msg = Paragraph::new("(empty folder)")
-            .style(Style::new().fg(DIM))
+            .style(Style::new().fg(pal().dim))
             .alignment(Alignment::Center);
         f.render_widget(msg, Rect::new(area.x, area.y + area.height / 2, area.width, 1));
         return;
@@ -257,10 +281,28 @@ fn draw_grid(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
         let is_cursor = idx == app.cursor;
         let is_marked = app.marked.contains(&e.path);
         let is_cut = cut.is_some_and(|c| c.contains(&e.path));
-        if is_cursor || is_marked {
-            let color = if is_marked { MARK } else { ACCENT };
+        // The cursor frame comes from the theme (possibly none); a marked
+        // item that isn't under the cursor always gets a light frame.
+        let is_drop = app.drop_target() == Some(e.path.as_path());
+        let frame = if is_drop {
+            Some(BorderType::Double)
+        } else if is_cursor {
+            crate::theme::get().ui.cursor_border.border_type()
+        } else if is_marked {
+            Some(BorderType::Rounded)
+        } else {
+            None
+        };
+        if let Some(border) = frame {
+            let color = if is_drop {
+                pal().success
+            } else if is_marked {
+                pal().marked
+            } else {
+                pal().accent
+            };
             let block = Block::bordered()
-                .border_type(if is_cursor { BorderType::Thick } else { BorderType::Rounded })
+                .border_type(border)
                 .border_style(Style::new().fg(color));
             f.render_widget(block, cell);
         }
@@ -286,13 +328,16 @@ fn draw_grid(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
             style = style.add_modifier(Modifier::BOLD);
         }
         if is_marked {
-            style = style.fg(MARK);
+            style = style.fg(pal().marked);
         }
         if is_cut {
             style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
         }
         if is_cursor {
-            style = style.fg(Color::Black).bg(if is_marked { MARK } else { ACCENT });
+            style = style.fg(pal().accent_text).bg(if is_marked { pal().marked } else { pal().accent });
+        }
+        if is_drop {
+            style = style.fg(pal().accent_text).bg(pal().success);
         }
         let prefix = if is_marked { "✓ " } else { "" };
         let name = format!("{prefix}{}", e.name);
@@ -326,7 +371,7 @@ fn draw_scrollbar(f: &mut Frame, area: Rect, total: usize, visible: usize, pos: 
     let top = (h - thumb) * pos / (total - visible);
     for i in 0..thumb {
         let r = Rect::new(area.right() - 1, area.y + (top + i) as u16, 1, 1);
-        f.render_widget(Paragraph::new("▐").style(Style::new().fg(DIM)), r);
+        f.render_widget(Paragraph::new("▐").style(Style::new().fg(pal().dim)), r);
     }
 }
 
@@ -379,9 +424,9 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
     let title = |text: &str, sort: Option<Sort>| {
         let active = sort == Some(app.sort);
         let style = if active {
-            Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)
+            Style::new().fg(pal().accent).add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(DIM)
+            Style::new().fg(pal().dim)
         };
         (format!("{text}{}", if active { " ▾" } else { "" }), style)
     };
@@ -400,7 +445,7 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
 
     if app.entries.is_empty() {
         let msg = Paragraph::new("(empty folder)")
-            .style(Style::new().fg(DIM))
+            .style(Style::new().fg(pal().dim))
             .alignment(Alignment::Center);
         f.render_widget(msg, Rect::new(body.x, body.y + body.height / 2, body.width, 1));
         return;
@@ -428,18 +473,26 @@ fn draw_list(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) {
         let is_marked = app.marked.contains(&e.path);
         let is_cut = cut.is_some_and(|c| c.contains(&e.path));
         let mut style = Style::new();
-        let mut detail = Style::new().fg(DIM);
+        let mut detail = Style::new().fg(pal().dim);
         if e.is_dir {
             style = style.add_modifier(Modifier::BOLD);
         }
         if is_marked {
-            style = style.fg(MARK);
+            style = style.fg(pal().marked);
         }
         if is_cut {
             style = style.add_modifier(Modifier::DIM | Modifier::ITALIC);
         }
-        if is_cursor {
-            style = style.fg(Color::Black).bg(if is_marked { MARK } else { ACCENT });
+        let is_drop = app.drop_target() == Some(e.path.as_path());
+        if is_cursor || is_drop {
+            let bg = if is_drop {
+                pal().success
+            } else if is_marked {
+                pal().marked
+            } else {
+                pal().accent
+            };
+            style = style.fg(pal().accent_text).bg(bg);
             detail = style;
             // Highlight the whole text line, not just the words.
             let line = Rect::new(name_x.saturating_sub(1), text_y, row_w - (iw + 1), 1);
@@ -507,7 +560,7 @@ fn draw_preview(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) 
         let text: Vec<Line> = lines.iter().map(|l| Line::raw(l.as_str())).collect();
         f.render_widget(
             Paragraph::new(text)
-                .style(Style::new().fg(DIM))
+                .style(Style::new().fg(pal().dim))
                 .alignment(Alignment::Center)
                 .wrap(Wrap { trim: true }),
             r,
@@ -543,7 +596,7 @@ fn draw_preview(f: &mut Frame, app: &mut App, area: Rect, dialog: Option<Rect>) 
     }
     f.render_widget(
         Paragraph::new(format!("{position} · {keys}"))
-            .style(Style::new().fg(DIM))
+            .style(Style::new().fg(pal().dim))
             .alignment(Alignment::Center),
         hint,
     );
@@ -607,23 +660,36 @@ fn draw_info(f: &mut Frame, app: &App, area: Rect) {
         let text = format!(" / {}", app.filter);
         let x = left_area.x + (text.width() as u16).min(left_area.width.saturating_sub(1));
         let line = Line::from(vec![
-            Span::styled(text, Style::new().fg(ACCENT).add_modifier(Modifier::BOLD)),
-            Span::styled("   Enter keeps the filter · Esc clears it", Style::new().fg(DIM)),
+            Span::styled(text, Style::new().fg(pal().accent).add_modifier(Modifier::BOLD)),
+            Span::styled("   Enter keeps the filter · Esc clears it", Style::new().fg(pal().dim)),
         ]);
         f.render_widget(Paragraph::new(line), left_area);
         f.set_cursor_position(Position::new(x, left_area.y));
         f.render_widget(
             Paragraph::new(truncate(&right, right_w as usize))
-                .style(Style::new().fg(DIM))
+                .style(Style::new().fg(pal().dim))
                 .alignment(Alignment::Right),
             right_area,
         );
         return;
     }
-    let left: Line = if let Some(busy) = &app.busy {
-        Line::styled(busy_text(busy), Style::new().fg(MARK))
+    let dragging = app.drag.as_ref().filter(|d| d.active);
+    let left: Line = if let Some(d) = dragging {
+        let n = d.sources.len();
+        let what = format!("{n} item{}", if n == 1 { "" } else { "s" });
+        let verb = if d.copy { "Copy" } else { "Move" };
+        let text = match &d.target {
+            Some(t) => format!(
+                " {verb} {what} to “{}” — release to drop",
+                t.file_name().map_or_else(|| t.display().to_string(), |x| x.to_string_lossy().into_owned())
+            ),
+            None => format!(" Dragging {what}: drop on a folder or on the path above (Ctrl copies)"),
+        };
+        Line::styled(text, Style::new().fg(pal().success))
+    } else if let Some(busy) = &app.busy {
+        Line::styled(busy_text(busy), Style::new().fg(pal().marked))
     } else if let Some((msg, is_err)) = &app.status {
-        let color = if *is_err { Color::Red } else { Color::Green };
+        let color = if *is_err { pal().error } else { pal().success };
         Line::styled(format!(" {msg}"), Style::new().fg(color))
     } else if let Some(e) = app.current() {
         let mut spans = vec![
@@ -631,11 +697,11 @@ fn draw_info(f: &mut Frame, app: &App, area: Rect) {
             Span::raw("  "),
         ];
         if let Some(t) = &e.link_target {
-            spans.push(Span::styled(format!("→ {}  ", t.display()), Style::new().fg(ACCENT)));
+            spans.push(Span::styled(format!("→ {}  ", t.display()), Style::new().fg(pal().accent)));
         }
         spans.push(Span::styled(
             if e.is_dir { "inode/directory".to_string() } else { e.mime.clone() },
-            Style::new().fg(ACCENT),
+            Style::new().fg(pal().accent),
         ));
         if !e.is_dir {
             spans.push(Span::raw(format!("  {}", fsops::human_size(e.size))));
@@ -647,11 +713,11 @@ fn draw_info(f: &mut Frame, app: &App, area: Rect) {
                 fsops::user_name(e.uid),
                 fsops::group_name(e.gid)
             ),
-            if e.readable { Style::new().fg(DIM) } else { Style::new().fg(Color::Red) },
+            if e.readable { Style::new().fg(pal().dim) } else { Style::new().fg(pal().error) },
         ));
         spans.push(Span::styled(
             format!("  {}", fsops::format_time(e.mtime)),
-            Style::new().fg(DIM),
+            Style::new().fg(pal().dim),
         ));
         Line::from(spans)
     } else {
@@ -661,17 +727,17 @@ fn draw_info(f: &mut Frame, app: &App, area: Rect) {
     f.render_widget(Paragraph::new(left), left_area);
     if overflow && left_area.width > 0 {
         let r = Rect::new(left_area.right() - 1, left_area.y, 1, 1);
-        f.render_widget(Paragraph::new("…").style(Style::new().fg(DIM)), r);
+        f.render_widget(Paragraph::new("…").style(Style::new().fg(pal().dim)), r);
     }
     f.render_widget(
         Paragraph::new(truncate(&right, right_w as usize))
-            .style(Style::new().fg(DIM))
+            .style(Style::new().fg(pal().dim))
             .alignment(Alignment::Right),
         right_area,
     );
 }
 
-const BUTTONS: [(&str, &str, Action); 18] = [
+const BUTTONS: [(&str, &str, Action); 19] = [
     // Only shown inside a network location.
     ("u", "Disconnect", Action::Disconnect),
     ("c", "Copy", Action::Copy),
@@ -684,6 +750,7 @@ const BUTTONS: [(&str, &str, Action); 18] = [
     ("Tab", "Preview", Action::Preview),
     ("z", "Compress", Action::Compress),
     ("e", "Extract", Action::Extract),
+    ("o", "Drag out", Action::DragOut),
     ("t", "View", Action::View),
     ("/", "Filter", Action::Filter),
     ("b", "Bookmarks", Action::Bookmarks),
@@ -731,6 +798,7 @@ fn draw_toolbar(f: &mut Frame, app: &mut App, area: Rect) {
             Action::Copy => has_sel,
             Action::Cut | Action::Trash | Action::Delete | Action::Rename => has_sel && w,
             Action::Compress | Action::Extract => has_sel && w,
+            Action::DragOut => has_sel,
             Action::Paste => app.clipboard.is_some() && w,
             Action::NewDir => w,
             _ => true,
@@ -741,13 +809,13 @@ fn draw_toolbar(f: &mut Frame, app: &mut App, area: Rect) {
         }
         let (kstyle, lstyle) = if enabled {
             (
-                Style::new().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD),
-                Style::new().fg(Color::White).bg(Color::DarkGray),
+                Style::new().fg(pal().accent_text).bg(pal().accent).add_modifier(Modifier::BOLD),
+                Style::new().fg(pal().button_text).bg(pal().button),
             )
         } else {
             (
-                Style::new().fg(Color::Black).bg(Color::DarkGray),
-                Style::new().fg(Color::DarkGray),
+                Style::new().fg(pal().accent_text).bg(pal().button),
+                Style::new().fg(pal().dim),
             )
         };
         let line = Line::from(vec![
@@ -795,7 +863,7 @@ fn dialog_rect(d: &Dialog, screen: Rect) -> Rect {
 
 fn draw_dialog(f: &mut Frame, app: &mut App, rect: Rect) {
     let Some(d) = app.dialog.as_ref() else { return };
-    let color = if d.danger { Color::Red } else { ACCENT };
+    let color = if d.danger { pal().error } else { pal().accent };
     f.render_widget(Clear, rect);
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
@@ -836,7 +904,7 @@ fn draw_dialog(f: &mut Frame, app: &mut App, rect: Rect) {
         }
         f.render_widget(
             Paragraph::new(format!(" {}", truncate(label, inner.width.saturating_sub(2) as usize)))
-                .style(Style::new().fg(ACCENT)),
+                .style(Style::new().fg(pal().accent)),
             r,
         );
         item_hits.push((r, i));
@@ -855,7 +923,7 @@ fn draw_dialog(f: &mut Frame, app: &mut App, rect: Rect) {
         }
         let cursor_x = r.x + shown.width() as u16;
         f.render_widget(
-            Paragraph::new(shown).style(Style::new().bg(Color::DarkGray).fg(Color::White)),
+            Paragraph::new(shown).style(Style::new().bg(pal().button).fg(pal().button_text)),
             r,
         );
         f.set_cursor_position(Position::new(cursor_x, r.y));
@@ -870,9 +938,9 @@ fn draw_dialog(f: &mut Frame, app: &mut App, rect: Rect) {
             break;
         }
         let style = if i == d.focus {
-            Style::new().fg(Color::Black).bg(color).add_modifier(Modifier::BOLD)
+            Style::new().fg(pal().accent_text).bg(color).add_modifier(Modifier::BOLD)
         } else {
-            Style::new().fg(Color::White).bg(Color::DarkGray)
+            Style::new().fg(pal().button_text).bg(pal().button)
         };
         let r = Rect::new(x, buttons_y, w, 1);
         f.render_widget(

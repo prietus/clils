@@ -92,30 +92,36 @@ const fn rgb(r: u8, g: u8, b: u8) -> Rgba<u8> {
     Rgba([r, g, b, 255])
 }
 
+fn themed(c: crate::theme::Rgb) -> Rgba<u8> {
+    rgb(c.0[0], c.0[1], c.0[2])
+}
+
 fn accent(kind: Kind) -> Rgba<u8> {
-    match kind {
-        Kind::Image => rgb(0x4C, 0xAF, 0x7A),
-        Kind::Video => rgb(0xB0, 0x6A, 0xD9),
-        Kind::Audio => rgb(0xE0, 0x7B, 0x39),
-        Kind::Text => rgb(0x5B, 0x9B, 0xD5),
-        Kind::Archive => rgb(0xC9, 0xA2, 0x27),
-        Kind::Pdf => rgb(0xD9, 0x4B, 0x4B),
-        Kind::Dir | Kind::Other => rgb(0x8A, 0x93, 0xA3),
-    }
+    let t = &crate::theme::get().icons;
+    themed(match kind {
+        Kind::Image => t.image,
+        Kind::Video => t.video,
+        Kind::Audio => t.audio,
+        Kind::Text => t.text,
+        Kind::Archive => t.archive,
+        Kind::Pdf => t.pdf,
+        Kind::Dir | Kind::Other => t.other,
+    })
 }
 
 /// Draws a square icon of `size` pixels on a transparent background.
 pub fn draw(icon: Icon, size: u32) -> DynamicImage {
     let mut c = Canvas::new(size);
+    let t = &crate::theme::get().icons;
     if icon.kind == Kind::Dir {
-        let dark = rgb(0xD4, 0x94, 0x1A);
-        let light = rgb(0xF6, 0xC1, 0x42);
+        let dark = themed(t.folder_shade);
+        let light = themed(t.folder);
         c.rrect(0.08, 0.15, 0.46, 0.36, 0.05, dark); // tab
         c.rrect(0.08, 0.24, 0.92, 0.85, 0.05, dark); // back
         c.rrect(0.08, 0.33, 0.92, 0.85, 0.06, light); // front
     } else {
-        let paper = rgb(0xE8, 0xEB, 0xF0);
-        let line = rgb(0xB4, 0xBB, 0xC8);
+        let paper = themed(t.paper);
+        let line = themed(t.paper_shade);
         let a = accent(icon.kind);
         c.rrect(0.20, 0.07, 0.80, 0.93, 0.04, paper);
         // Folded corner
@@ -133,7 +139,7 @@ pub fn draw(icon: Icon, size: u32) -> DynamicImage {
         }
     }
     if icon.locked {
-        let red = rgb(0xE0, 0x4A, 0x4A);
+        let red = themed(t.lock);
         c.arch(0.76, 0.68, 0.125, 0.07, rgb(0xF2, 0xF2, 0xF2));
         c.rrect(0.585, 0.66, 0.935, 0.95, 0.045, rgb(0x20, 0x20, 0x24));
         c.rrect(0.60, 0.675, 0.92, 0.935, 0.04, red);

@@ -58,6 +58,7 @@ pub enum Action {
     Compress,
     Extract,
     Disconnect,
+    DragOut,
     Quit,
 }
 
@@ -74,6 +75,9 @@ pub enum DialogAction {
     GotoInput,
     /// Stop the operation in progress.
     CancelOp,
+    /// Copy or move these items into the current folder (files dropped on
+    /// the terminal).
+    Transfer { paths: Vec<PathBuf>, cut: bool },
     /// Pack these items into the archive named in the input.
     Compress(Vec<PathBuf>),
 }
@@ -114,6 +118,18 @@ pub struct Preview {
     pub content: PreviewContent,
     pub scroll: usize,
     tag: u64,
+}
+
+/// A mouse drag of items towards a folder.
+pub struct Drag {
+    pub sources: Vec<PathBuf>,
+    /// The item the drag started on; the drag becomes real once the pointer leaves it.
+    origin: usize,
+    pub active: bool,
+    /// Folder under the pointer that would receive the items.
+    pub target: Option<PathBuf>,
+    /// Ctrl held: copy instead of move.
+    pub copy: bool,
 }
 
 pub struct Clipboard {
@@ -195,6 +211,7 @@ pub struct App {
     generation: u64,
     tx: Sender<AppMsg>,
     last_click: Option<(Instant, usize)>,
+    pub drag: Option<Drag>,
 }
 
 fn name_of(p: &Path) -> String {
@@ -266,6 +283,7 @@ impl App {
             thumb_srv,
             tx,
             last_click: None,
+            drag: None,
         };
         if !app.enter_dir(&start) {
             // The start folder is not accessible: walk up to one that is.
@@ -748,6 +766,9 @@ impl App {
             "Esc                  cancel a copy / move in progress",
             "g + sftp:// smb:// nfs://   open a network location",
             "u                    disconnect the current network location",
+            "Drag with the mouse  move items onto a folder or a part of the path (Ctrl copies)",
+            "Drop files here      copy or move files dragged from another application",
+            "o                    drag the selection out to another application",
             "~                    go to home folder",
             "F5                   reload",
             "q                    quit",
@@ -805,6 +826,10 @@ impl App {
                         clear_clipboard: false,
                     }
                 });
+            }
+            DialogAction::Transfer { paths, cut } => {
+                let dest = self.cwd.clone();
+                self.transfer(paths, dest, cut, false);
             }
             DialogAction::CancelOp => {
                 if let Some(b) = &self.busy {
@@ -1060,6 +1085,94 @@ impl App {
         });
     }
 
+    /// Copies or moves `paths` into `dest` in the background, after checking
+    /// that the permissions allow it.
+    fn transfer(&mut self, paths: Vec<PathBuf>, dest: PathBuf, cut: bool, from_clipboard: bool) {
+        if self.busy.is_some() {
+            self.status = Some(("Please wait: an operation is in progress".into(), true));
+            return;
+        }
+        let verb = if cut { "move" } else { "copy" };
+        if let Err(e) = fsops::check_dir_writable(&dest) {
+            self.alert("Permission denied", vec![format!("Cannot {verb} into this folder:"), e]);
+            return;
+        }
+        let (paths, denied) = Self::partition(
+            paths,
+            if cut { fsops::check_removable } else { fsops::check_readable },
+        );
+        if !denied.is_empty() {
+            let mut lines = vec![format!("You don't have permission to {verb}:")];
+            lines.extend(limit(denied));
+            self.alert("Permission denied", lines);
+            return;
+        }
+        let label = format!(
+            "{} {}",
+            if cut { "Moving" } else { "Copying" },
+            count(paths.len())
+        );
+        self.run_op(label, move |prog| {
+            let out = fsops::paste(&paths, &dest, cut, prog);
+            let what = if cut { "moved" } else { "copied" };
+            OpResult {
+                title: if cut { "Error moving" } else { "Error copying" },
+                ok_msg: if out.canceled {
+                    format!("Canceled — {}", count_adj(out.done, what))
+                } else {
+                    count_adj(out.done, what)
+                },
+                errors: out.errors,
+                // After a canceled move the remaining items are still pending.
+                clear_clipboard: from_clipboard && !out.canceled,
+            }
+        });
+    }
+
+    /// Hands the selection to a drag-and-drop helper: a small window from
+    /// which the files can be dragged into any other application.
+    fn drag_out(&mut self) {
+        let targets = self.targets();
+        if targets.is_empty() {
+            return;
+        }
+        let Some(tool) = find_drag_tool() else {
+            self.alert(
+                "No drag-and-drop helper found",
+                vec![
+                    "A terminal program cannot start a drag by itself.".into(),
+                    "Install ripdrag (cargo install ripdrag) or dragon-drop.".into(),
+                ],
+            );
+            return;
+        };
+        let spawned = Command::new(&tool)
+            .arg("--and-exit")
+            .arg("--all")
+            .args(&targets)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn();
+        match spawned {
+            Ok(_) => {
+                self.status = Some((
+                    format!("Drag {} from the window that just opened", count(targets.len())),
+                    false,
+                ))
+            }
+            Err(e) => self.alert("Could not start the drag helper", vec![format!("{}: {e}", tool.display())]),
+        }
+    }
+
+    /// Folder that would receive the items being dragged, if any.
+    pub fn drop_target(&self) -> Option<&Path> {
+        self.drag
+            .as_ref()
+            .filter(|d| d.active)
+            .and_then(|d| d.target.as_deref())
+    }
+
     /// Items an action applies to: the marked ones or, if none, the one under the cursor.
     fn targets(&self) -> Vec<PathBuf> {
         if !self.marked.is_empty() {
@@ -1103,6 +1216,7 @@ impl App {
                 | Action::Goto
                 | Action::Preview
                 | Action::View
+                | Action::DragOut
         );
         if mutating && self.busy.is_some() {
             self.status = Some(("Please wait: an operation is in progress".into(), true));
@@ -1114,6 +1228,7 @@ impl App {
             Action::Preview => self.toggle_preview(),
             Action::View => self.set_list_view(!self.list_view),
             Action::Disconnect => self.disconnect(),
+            Action::DragOut => self.drag_out(),
             Action::Compress => {
                 let targets = self.targets();
                 if targets.is_empty() {
@@ -1271,31 +1386,8 @@ impl App {
                     self.status = Some(("Nothing to paste (use c or x first)".into(), true));
                     return;
                 };
-                if let Err(e) = fsops::check_dir_writable(&self.cwd) {
-                    self.alert("Permission denied", vec!["Cannot paste here:".into(), e]);
-                    return;
-                }
                 let (paths, cut, dest) = (clip.paths.clone(), clip.cut, self.cwd.clone());
-                let label = format!(
-                    "{} {}",
-                    if cut { "Moving" } else { "Copying" },
-                    count(paths.len())
-                );
-                self.run_op(label, move |prog| {
-                    let out = fsops::paste(&paths, &dest, cut, prog);
-                    let what = if cut { "moved" } else { "copied" };
-                    OpResult {
-                        title: if cut { "Error moving" } else { "Error copying" },
-                        ok_msg: if out.canceled {
-                            format!("Canceled — {}", count_adj(out.done, what))
-                        } else {
-                            count_adj(out.done, what)
-                        },
-                        errors: out.errors,
-                        // After a canceled move the remaining items are still pending.
-                        clear_clipboard: cut && !out.canceled,
-                    }
-                });
+                self.transfer(paths, dest, cut, cut);
             }
             Action::Trash | Action::Delete => {
                 let permanent = action == Action::Delete;
@@ -1539,6 +1631,7 @@ impl App {
             KeyCode::Char('-') => self.zoom_by(-1),
             KeyCode::Char('t') => self.do_action(Action::View),
             KeyCode::Char('u') => self.do_action(Action::Disconnect),
+            KeyCode::Char('o') => self.do_action(Action::DragOut),
             KeyCode::Char('z') => self.do_action(Action::Compress),
             KeyCode::Char('e') => self.do_action(Action::Extract),
             KeyCode::Char('i') => self.cycle_protocol(),
@@ -1632,10 +1725,43 @@ impl App {
         }
     }
 
+    /// Text pasted into the terminal. Terminals deliver files dropped on
+    /// them this way too, as a list of paths.
     pub fn on_paste(&mut self, text: &str) {
-        if let Some(s) = self.dialog.as_mut().and_then(|d| d.input.as_mut()) {
-            s.extend(text.chars().filter(|c| !c.is_control()));
+        let clean = || text.chars().filter(|c| !c.is_control());
+        if let Some(d) = self.dialog.as_mut() {
+            if let Some(s) = d.input.as_mut() {
+                s.extend(clean());
+            }
+            return;
         }
+        if self.filter_input {
+            let mut f = self.filter.clone();
+            f.extend(clean());
+            self.set_filter(f);
+            return;
+        }
+        let Some(paths) = dropped_paths(text) else { return };
+        let mut lines = vec![format!(
+            "Add {} to “{}”?",
+            if paths.len() == 1 { "this item".to_string() } else { format!("these {}", count(paths.len())) },
+            name_of(&self.cwd)
+        )];
+        lines.extend(limit(paths.iter().map(|p| format!("  {}", p.display())).collect()));
+        self.set_dialog(Some(Dialog {
+            title: "Dropped files".into(),
+            lines,
+            input: None,
+            buttons: vec![
+                ("Copy here".into(), DialogAction::Transfer { paths: paths.clone(), cut: false }),
+                ("Move here".into(), DialogAction::Transfer { paths, cut: true }),
+                ("Cancel".into(), DialogAction::Close),
+            ],
+            focus: 0,
+            danger: false,
+            items: Vec::new(),
+            path_input: false,
+        }));
     }
 
     pub fn on_mouse(&mut self, m: MouseEvent) {
@@ -1643,6 +1769,7 @@ impl App {
             m.column >= r.x && m.column < r.x + r.width && m.row >= r.y && m.row < r.y + r.height
         };
         if self.dialog.is_some() {
+            self.drag = None;
             if let MouseEventKind::Down(MouseButton::Left) = m.kind {
                 let item = self.hits.dialog_items.iter().find(|(r, _)| at(r)).map(|h| h.1);
                 if let Some(i) = item {
@@ -1694,7 +1821,23 @@ impl App {
                             self.open_current();
                             return;
                         }
-                        MouseButton::Left => {}
+                        // A plain press may be the start of a drag: of everything
+                        // marked if the item is marked, otherwise of the item alone.
+                        MouseButton::Left => {
+                            let path = self.entries[idx].path.clone();
+                            let sources = if self.marked.contains(&path) {
+                                self.targets()
+                            } else {
+                                vec![path]
+                            };
+                            self.drag = Some(Drag {
+                                sources,
+                                origin: idx,
+                                active: false,
+                                target: None,
+                                copy: false,
+                            });
+                        }
                         MouseButton::Right => self.toggle_mark(idx),
                         MouseButton::Middle => {}
                     }
@@ -1714,8 +1857,169 @@ impl App {
                     self.do_action(a);
                 }
             }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let over = self.hits.cells.iter().find(|(r, _)| at(r)).map(|h| h.1);
+                let crumb = self.hits.crumbs.iter().find(|(r, _)| at(r)).map(|h| h.1.clone());
+                let copy = m.modifiers.contains(KeyModifiers::CONTROL);
+                let Some(d) = self.drag.as_mut() else { return };
+                if over != Some(d.origin) {
+                    d.active = true;
+                }
+                d.copy = copy;
+                // Valid targets: another folder in view, or a part of the path.
+                d.target = over
+                    .and_then(|i| self.entries.get(i))
+                    .filter(|e| e.is_dir && !d.sources.contains(&e.path))
+                    .map(|e| e.path.clone())
+                    .or(crumb.filter(|p| *p != self.cwd));
+            }
+            MouseEventKind::Up(MouseButton::Left) => {
+                let Some(d) = self.drag.take() else { return };
+                if let (true, Some(target)) = (d.active, d.target) {
+                    let copy = m.modifiers.contains(KeyModifiers::CONTROL);
+                    self.transfer(d.sources, target, !copy, false);
+                }
+            }
             _ => {}
         }
+    }
+}
+
+/// Paths of files dropped on the terminal, which arrive as pasted text: one
+/// or more absolute paths or `file://` URIs, separated by spaces or newlines
+/// and possibly quoted. None if the text is anything else.
+fn dropped_paths(text: &str) -> Option<Vec<PathBuf>> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let tokens = if line.starts_with("file://") || Path::new(line).is_absolute() && Path::new(line).exists() {
+            vec![line.to_string()]
+        } else {
+            shell_split(line)
+        };
+        for token in tokens {
+            let path = match token.strip_prefix("file://") {
+                // file://host/path: skip the (usually empty) host.
+                Some(rest) => PathBuf::from(percent_decode(&rest[rest.find('/')?..])),
+                None => PathBuf::from(token),
+            };
+            if !path.is_absolute() || std::fs::symlink_metadata(&path).is_err() {
+                return None;
+            }
+            if !out.contains(&path) {
+                out.push(path);
+            }
+        }
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = (bytes[i] == b'%')
+            .then(|| s.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        match hex {
+            Some(b) => {
+                out.push(b);
+                i += 3;
+            }
+            None => {
+                out.push(bytes[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Splits a line the way a shell would: spaces separate words unless quoted
+/// or escaped with a backslash.
+fn shell_split(line: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut in_word = false;
+    let mut quote: Option<char> = None;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match (quote, c) {
+            (Some(q), c) if c == q => quote = None,
+            (Some('"'), '\\') | (None, '\\') => {
+                if let Some(n) = chars.next() {
+                    cur.push(n);
+                    in_word = true;
+                }
+            }
+            (Some(_), c) => cur.push(c),
+            (None, '\'' | '"') => {
+                quote = Some(c);
+                in_word = true;
+            }
+            (None, c) if c.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+            }
+            (None, c) => {
+                cur.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    words
+}
+
+/// A drag-and-drop helper on this system: looked up in PATH, then in cargo's
+/// bin folder, which is often not in PATH.
+fn find_drag_tool() -> Option<PathBuf> {
+    let names = ["ripdrag", "dragon-drop", "dragon", "xdragon"];
+    let path_dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    let cargo_bin = dirs::home_dir().map(|h| h.join(".cargo").join("bin"));
+    path_dirs
+        .iter()
+        .chain(cargo_bin.iter())
+        .flat_map(|dir| names.iter().map(move |n| dir.join(n)))
+        .find(|candidate| fsops::access(candidate, libc::X_OK) && candidate.is_file())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dropped_text_is_parsed_into_paths() {
+        let dir = std::env::temp_dir().join(format!("clils test {}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = dir.join("a b.txt");
+        let b = dir.join("c.txt");
+        std::fs::write(&a, "").unwrap();
+        std::fs::write(&b, "").unwrap();
+        let (sa, sb) = (a.to_str().unwrap(), b.to_str().unwrap());
+
+        // One plain path per line, spaces and all.
+        assert_eq!(dropped_paths(&format!("{sa}\n{sb}\n")), Some(vec![a.clone(), b.clone()]));
+        // Shell-quoted and backslash-escaped, on one line.
+        let escaped = sa.replace(' ', "\\ ");
+        assert_eq!(dropped_paths(&format!("'{sa}' \"{sb}\"")), Some(vec![a.clone(), b.clone()]));
+        assert_eq!(dropped_paths(&escaped), Some(vec![a.clone()]));
+        // file:// URIs with percent-encoding and CRLF, as in a uri-list.
+        let uri = format!("file://{}", sa.replace(' ', "%20"));
+        assert_eq!(dropped_paths(&format!("{uri}\r\nfile://{sb}\r\n")), Some(vec![a.clone(), b.clone()]));
+        // Ordinary pasted text is not a drop.
+        assert_eq!(dropped_paths("hello world"), None);
+        assert_eq!(dropped_paths(&format!("{sb} /no/such/file")), None);
+        assert_eq!(dropped_paths(""), None);
+
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
 
