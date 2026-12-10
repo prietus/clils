@@ -4,6 +4,8 @@ A terminal file browser with thumbnails. It works like a graphical file
 manager — a grid of thumbnails, clickable items, a toolbar — but runs in
 your terminal.
 
+![clils filtering a folder, browsing thumbnails and opening the large preview](docs/demo.gif)
+
 ## Features
 
 - **Thumbnails** for images, videos and PDFs, drawn with sixel, the kitty
