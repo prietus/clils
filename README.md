@@ -76,13 +76,16 @@ paru -S clils-git    # or yay -S clils-git
 
 The same recipe is kept in `packaging/arch/PKGBUILD`.
 
-On macOS there is a Homebrew formula in `packaging/homebrew/clils.rb` that
-builds the current source:
+On macOS it can be installed with Homebrew from the
+[`prietus/clils`](https://github.com/prietus/homebrew-clils) tap. There is no
+tagged release yet, so the formula builds the current source:
 
 ```sh
-brew install --HEAD ./packaging/homebrew/clils.rb
+brew install --HEAD prietus/clils/clils
 brew install ffmpeg imagemagick    # optional, for video and PDF thumbnails
 ```
+
+The same formula is kept in `packaging/homebrew/clils.rb`.
 
 ## Usage
 

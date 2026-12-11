@@ -1,7 +1,8 @@
-# Homebrew formula for clils. There is no tagged release yet, so it builds the
-# current source:
+# Homebrew formula for clils, published in the prietus/clils tap
+# (https://github.com/prietus/homebrew-clils). There is no tagged release yet,
+# so it builds the current source:
 #
-#   brew install --HEAD ./packaging/homebrew/clils.rb
+#   brew install --HEAD prietus/clils/clils
 class Clils < Formula
   desc "Terminal file browser with thumbnails, mouse support and network locations"
   homepage "https://github.com/prietus/clils"
