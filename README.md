@@ -85,8 +85,6 @@ brew install --HEAD prietus/clils/clils
 brew install ffmpeg imagemagick    # optional, for video and PDF thumbnails
 ```
 
-The same formula is kept in `packaging/homebrew/clils.rb`.
-
 ## Usage
 
 ```
