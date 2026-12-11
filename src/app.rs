@@ -24,6 +24,9 @@ use crate::icons::Icon;
 use crate::remote;
 use crate::thumbs::{Done, Job, Key, Source, Thumbs, THUMB_PX};
 
+/// Program that opens a file with its default application.
+const OPENER: &str = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
+
 pub enum AppMsg {
     Thumb(Done),
     /// Something changed inside the watched folder.
@@ -465,7 +468,7 @@ impl App {
             self.alert("Permission denied", vec!["You can't open this file:".into(), msg]);
             return;
         }
-        let spawned = Command::new("xdg-open")
+        let spawned = Command::new(OPENER)
             .arg(&e.path)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -473,7 +476,7 @@ impl App {
             .spawn();
         match spawned {
             Ok(_) => self.status = Some((format!("Opening “{}”…", e.name), false)),
-            Err(err) => self.alert("Cannot open", vec![format!("xdg-open: {err}")]),
+            Err(err) => self.alert("Cannot open", vec![format!("{OPENER}: {err}")]),
         }
     }
 
@@ -1009,7 +1012,7 @@ impl App {
                 "Connected, but not browsable",
                 vec![
                     format!("{uri} was mounted, but it has no local folder."),
-                    "Check that gvfs-fuse is running.".into(),
+                    remote::NOT_BROWSABLE_HINT.into(),
                 ],
             ),
             None => self.status = Some((format!("Could not connect to {uri}"), true)),
@@ -1136,19 +1139,31 @@ impl App {
         if targets.is_empty() {
             return;
         }
-        let Some(tool) = find_drag_tool() else {
-            self.alert(
-                "No drag-and-drop helper found",
-                vec![
-                    "A terminal program cannot start a drag by itself.".into(),
-                    "Install ripdrag (cargo install ripdrag) or dragon-drop.".into(),
-                ],
-            );
-            return;
+        let (tool, mut cmd) = match find_drag_tool() {
+            Some(tool) => {
+                let mut cmd = Command::new(&tool);
+                cmd.arg("--and-exit").arg("--all");
+                (tool, cmd)
+            }
+            // On macOS the Finder is the helper window: it opens with the
+            // items selected, ready to be dragged.
+            None if cfg!(target_os = "macos") => {
+                let mut cmd = Command::new("open");
+                cmd.arg("-R");
+                (PathBuf::from("open"), cmd)
+            }
+            None => {
+                self.alert(
+                    "No drag-and-drop helper found",
+                    vec![
+                        "A terminal program cannot start a drag by itself.".into(),
+                        "Install ripdrag (cargo install ripdrag) or dragon-drop.".into(),
+                    ],
+                );
+                return;
+            }
         };
-        let spawned = Command::new(&tool)
-            .arg("--and-exit")
-            .arg("--all")
+        let spawned = cmd
             .args(&targets)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -2044,7 +2059,7 @@ pub fn protocol_name(p: ProtocolType) -> &'static str {
 }
 
 fn bookmarks_file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("clils").join("bookmarks"))
+    fsops::config_dir().map(|d| d.join("bookmarks"))
 }
 
 fn load_bookmarks() -> Vec<PathBuf> {

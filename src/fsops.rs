@@ -8,6 +8,53 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+/// A per-user base folder. Linux follows the XDG rules through `dirs`; macOS
+/// uses the same dot folders (`~/.config`, `~/.cache`, `~/.local/share`)
+/// instead of `~/Library`, as terminal programs usually do there.
+fn base_dir(xdg_var: &str, fallback: &str, native: fn() -> Option<PathBuf>) -> Option<PathBuf> {
+    if cfg!(target_os = "macos") {
+        std::env::var_os(xdg_var)
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| dirs::home_dir().map(|h| h.join(fallback)))
+    } else {
+        native()
+    }
+}
+
+/// `~/.config/clils`
+pub fn config_dir() -> Option<PathBuf> {
+    base_dir("XDG_CONFIG_HOME", ".config", dirs::config_dir).map(|d| d.join("clils"))
+}
+
+/// `~/.cache/clils`
+pub fn cache_dir() -> Option<PathBuf> {
+    base_dir("XDG_CACHE_HOME", ".cache", dirs::cache_dir).map(|d| d.join("clils"))
+}
+
+/// `~/.local/share/clils`
+#[cfg(target_os = "macos")]
+pub fn data_dir() -> Option<PathBuf> {
+    base_dir("XDG_DATA_HOME", ".local/share", dirs::data_dir).map(|d| d.join("clils"))
+}
+
+/// Copies what macOS keeps beside the contents of a file or folder: extended
+/// attributes (Finder tags, quarantine, resource forks) and ACLs. Best effort.
+#[cfg(target_os = "macos")]
+fn copy_extras(src: &Path, dst: &Path) {
+    let (Ok(s), Ok(d)) = (
+        CString::new(src.as_os_str().as_bytes()),
+        CString::new(dst.as_os_str().as_bytes()),
+    ) else {
+        return;
+    };
+    let flags = libc::COPYFILE_XATTR | libc::COPYFILE_ACL | libc::COPYFILE_NOFOLLOW;
+    unsafe { libc::copyfile(s.as_ptr(), d.as_ptr(), std::ptr::null_mut(), flags) };
+}
+
+#[cfg(not(target_os = "macos"))]
+fn copy_extras(_src: &Path, _dst: &Path) {}
+
 /// `access(2)` using the effective uid/gid.
 pub fn access(path: &Path, mode: libc::c_int) -> bool {
     let Ok(c) = CString::new(path.as_os_str().as_bytes()) else {
@@ -44,13 +91,17 @@ pub fn group_name(gid: u32) -> String {
 
 /// A string like `drwxr-xr-x`.
 pub fn mode_string(mode: u32) -> String {
-    let t = match mode & libc::S_IFMT {
-        libc::S_IFDIR => 'd',
-        libc::S_IFLNK => 'l',
-        libc::S_IFIFO => 'p',
-        libc::S_IFSOCK => 's',
-        libc::S_IFBLK => 'b',
-        libc::S_IFCHR => 'c',
+    // The S_IF* constants are u16 on macOS and u32 on Linux.
+    const fn kind(bits: libc::mode_t) -> u32 {
+        bits as u32
+    }
+    let t = match mode & kind(libc::S_IFMT) {
+        x if x == kind(libc::S_IFDIR) => 'd',
+        x if x == kind(libc::S_IFLNK) => 'l',
+        x if x == kind(libc::S_IFIFO) => 'p',
+        x if x == kind(libc::S_IFSOCK) => 's',
+        x if x == kind(libc::S_IFBLK) => 'b',
+        x if x == kind(libc::S_IFCHR) => 'c',
         _ => '-',
     };
     let mut s = String::with_capacity(10);
@@ -309,6 +360,7 @@ fn copy_file(src: &Path, dst: &Path, meta: &fs::Metadata, prog: &Progress) -> Re
     drop(output);
     match result {
         Ok(()) => {
+            copy_extras(src, dst);
             let _ = fs::set_permissions(dst, meta.permissions());
             Ok(())
         }
@@ -343,6 +395,7 @@ pub fn copy_recursive(src: &Path, dst: &Path, prog: &Progress) -> Result<(), Str
                 }
             }
         }
+        copy_extras(src, dst);
         // Permissions last: the source folder might be read-only.
         let _ = fs::set_permissions(dst, meta.permissions());
         if let Some(e) = first_err {
@@ -473,5 +526,41 @@ pub fn format_time(mtime_ns: i128) -> String {
             tm.tm_hour,
             tm.tm_min
         )
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    #[test]
+    fn copies_keep_extended_attributes() {
+        let base = std::env::temp_dir().join(format!("clils-xattr-{}", std::process::id()));
+        let src = base.join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("file"), b"data").unwrap();
+        let tag = |path: &Path| {
+            let ok = Command::new("xattr")
+                .args(["-w", "org.clils.test", "kept"])
+                .arg(path)
+                .status()
+                .unwrap()
+                .success();
+            assert!(ok);
+        };
+        tag(&src);
+        tag(&src.join("file"));
+
+        let prog = Progress::default();
+        let dst = base.join("dst");
+        copy_recursive(&src, &dst, &prog).unwrap();
+
+        for path in [dst.clone(), dst.join("file")] {
+            let out = Command::new("xattr").args(["-p", "org.clils.test"]).arg(&path).output().unwrap();
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "kept", "{}", path.display());
+        }
+        assert_eq!(fs::read(dst.join("file")).unwrap(), b"data");
+        fs::remove_dir_all(&base).unwrap();
     }
 }

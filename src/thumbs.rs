@@ -74,7 +74,7 @@ pub struct Thumbs {
 
 impl Thumbs {
     pub fn new(picker: Picker, bg: Option<[u8; 3]>, tx: Sender<AppMsg>) -> Self {
-        let cache_dir = dirs::cache_dir().map(|d| d.join("clils").join("thumbs"));
+        let cache_dir = crate::fsops::cache_dir().map(|d| d.join("thumbs"));
         if let Some(d) = &cache_dir {
             let _ = std::fs::create_dir_all(d);
         }
