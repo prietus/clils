@@ -7,7 +7,7 @@
 //! name the mount folder the same way, e.g. `sftp:host=example.org,user=me`.
 
 use std::path::{Path, PathBuf};
-use std::process::{Command, ExitStatus};
+use std::process::Command;
 
 #[cfg(not(target_os = "macos"))]
 use gvfs as backend;
@@ -97,7 +97,8 @@ fn pct_encode(text: &str) -> String {
 }
 
 /// Runs a mount command that may ask questions on the terminal.
-fn run_interactive(cmd: &mut Command) -> std::io::Result<ExitStatus> {
+#[cfg(not(target_os = "macos"))]
+fn run_interactive(cmd: &mut Command) -> std::io::Result<std::process::ExitStatus> {
     use std::os::unix::process::CommandExt;
     // Ctrl+C must stop the command, not the browser.
     unsafe { libc::signal(libc::SIGINT, libc::SIG_IGN) };
@@ -512,8 +513,8 @@ mod macos {
             .mode(0o700)
             .create(&dir)
             .map_err(|e| format!("{}: {e}", dir.display()))?;
-        let status = run_interactive(Command::new(target.program).args(&target.args).arg(&dir));
-        if matches!(&status, Ok(s) if s.success()) && is_mount_point(&dir) {
+        let status = run_until_mounted(Command::new(target.program).args(&target.args).arg(&dir), &dir);
+        if is_mount_point(&dir) {
             return Ok(());
         }
         let _ = std::fs::remove_dir(&dir);
@@ -524,8 +525,78 @@ mod macos {
                     .to_string(),
             ),
             Err(e) => Err(format!("{}: {e}", target.program)),
-            Ok(_) => Err(String::new()),
+            Ok(()) => Err(String::new()),
         }
+    }
+
+    /// Runs a mount command that may ask questions on the terminal, until it
+    /// ends or `dir` becomes a mount point, whichever comes first.
+    ///
+    /// The system's `mount_*` tools end once the volume is mounted, but sshfs
+    /// may stay in the foreground to serve it (macFUSE 5 cannot fork after
+    /// mounting). So the command gets a process group of its own, which owns
+    /// the terminal while the questions are asked and is left running in the
+    /// background afterwards, out of reach of Ctrl+C and of the interface: its
+    /// output goes to a file that is only shown while connecting.
+    fn run_until_mounted(cmd: &mut Command, dir: &Path) -> std::io::Result<()> {
+        use std::io::{Read, Seek, Write};
+        use std::os::fd::AsRawFd;
+        use std::os::unix::process::CommandExt;
+
+        let log_path = std::env::temp_dir().join(format!("clils-mount-{}.log", std::process::id()));
+        let mut log = std::fs::OpenOptions::new()
+            .read(true)
+            .append(true)
+            .create(true)
+            .open(&log_path)?;
+        let _ = std::fs::remove_file(&log_path);
+        log.set_len(0)?;
+        cmd.stdout(log.try_clone()?).stderr(log.try_clone()?);
+
+        let tty = std::fs::File::open("/dev/tty").ok();
+        let tty_fd = tty.as_ref().map(|t| t.as_raw_fd());
+        let give_terminal = |fd: libc::c_int, group: libc::pid_t| unsafe {
+            // A background process is stopped for taking the terminal unless
+            // it ignores SIGTTOU.
+            let before = libc::signal(libc::SIGTTOU, libc::SIG_IGN);
+            libc::tcsetpgrp(fd, group);
+            libc::signal(libc::SIGTTOU, before);
+        };
+        unsafe {
+            cmd.pre_exec(move || {
+                libc::setpgid(0, 0);
+                if let Some(fd) = tty_fd {
+                    give_terminal(fd, libc::getpgrp());
+                }
+                Ok(())
+            });
+        }
+        let mut child = cmd.spawn()?;
+
+        let mut shown = 0u64;
+        let mut relay = |log: &mut std::fs::File| {
+            let mut text = Vec::new();
+            if log.seek(std::io::SeekFrom::Start(shown)).is_ok() && log.read_to_end(&mut text).is_ok() {
+                shown += text.len() as u64;
+                let mut out = std::io::stdout();
+                let _ = out.write_all(&text);
+                let _ = out.flush();
+            }
+        };
+        let result = loop {
+            relay(&mut log);
+            match child.try_wait() {
+                Ok(Some(_)) => break Ok(()),
+                Ok(None) if is_mount_point(dir) => break Ok(()),
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
+                Err(e) => break Err(e),
+            }
+        };
+        relay(&mut log);
+        if let Some(fd) = tty_fd {
+            give_terminal(fd, unsafe { libc::getpgrp() });
+        }
+        result
     }
 
     #[cfg(test)]
