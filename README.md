@@ -30,15 +30,15 @@ your terminal.
 - **Progress and cancel** for long copies, moves and deletions.
 - **Filter as you type**, go to a path with Tab completion, and bookmarks.
 - **Automatic reload** when the current folder changes on disk.
-- **Network locations**: `sftp://`, `smb://`, `nfs://` and anything else GVfs
-  can mount.
+- **Network locations**: `sftp://`, `smb://`, `nfs://` and more, through GVfs
+  on Linux and the system's mount tools on macOS.
 - Folders and file types have icons drawn by the program itself, so no special
   font is needed. Every file shows its MIME type.
 
 ## Requirements
 
-clils runs on Linux. To build it you need a recent stable Rust toolchain (the
-crate uses the 2024 edition).
+clils runs on Linux and macOS. To build it you need a recent stable Rust
+toolchain (the crate uses the 2024 edition).
 
 These tools are optional; a feature is simply unavailable without its tool:
 
@@ -46,13 +46,15 @@ These tools are optional; a feature is simply unavailable without its tool:
 | --- | --- |
 | `ffmpeg` | video thumbnails |
 | ImageMagick (`magick`) | PDF, SVG and other formats the built-in decoders don't handle |
-| `bsdtar` (libarchive) | compress and extract |
-| `gio` with GVfs (`gvfs`, `gvfs-smb`, `gvfs-nfs`) and its FUSE mount | network locations |
-| `xdg-open` | opening files with the default application |
-| `ripdrag` or `dragon-drop` | dragging files out to other applications |
+| `bsdtar` (libarchive) | compress and extract (part of macOS) |
+| `gio` with GVfs (`gvfs`, `gvfs-smb`, `gvfs-nfs`) and its FUSE mount | network locations on Linux |
+| `sshfs`, with macFUSE or FUSE-T | `sftp://` locations on macOS |
+| `xdg-open` | opening files with the default application on Linux (macOS uses `open`) |
+| `ripdrag` or `dragon-drop` | dragging files out to other applications (optional on macOS, which falls back to the Finder) |
 
 For real thumbnails your terminal must support sixel (foot, WezTerm…), the kitty graphics protocol (kitty, Ghostty) or iTerm2 inline
-images. Anywhere else clils falls back to half blocks.
+images (iTerm2). Anywhere else, including macOS's Terminal.app, clils falls
+back to half blocks.
 
 ## Install
 
@@ -73,6 +75,14 @@ paru -S clils-git    # or yay -S clils-git
 ```
 
 The same recipe is kept in `packaging/arch/PKGBUILD`.
+
+On macOS there is a Homebrew formula in `packaging/homebrew/clils.rb` that
+builds the current source:
+
+```sh
+brew install --HEAD ./packaging/homebrew/clils.rb
+brew install ffmpeg imagemagick    # optional, for video and PDF thumbnails
+```
 
 ## Usage
 
@@ -152,6 +162,21 @@ hands the terminal over for the questions and comes back when the connection
 is up. A network folder then behaves like any other. Bookmarking one stores
 its address, so opening the bookmark reconnects.
 
+On Linux the connection is made by GVfs, so any address `gio mount` accepts
+works. On macOS clils uses the system's own tools, which need no extra
+software except for `sftp://`:
+
+| Address | macOS tool | Notes |
+| --- | --- | --- |
+| `sftp://user@host/path` | `sshfs` | needs `sshfs` with macFUSE or FUSE-T |
+| `smb://user@host/share` | `mount_smbfs` | the share name is required |
+| `nfs://host/exported/folder` | `mount_nfs` | the server must accept connections from unprivileged ports |
+| `dav://host/path`, `davs://host/path` | `mount_webdav` | `davs` is WebDAV over HTTPS |
+| `ftp://host/path` | `mount_ftp` | read-only |
+
+The connections are mounted under `~/.local/share/clils/mounts` and stay
+connected after clils exits, until you press `u` or unmount them.
+
 Things that differ on network folders: automatic reload may not work (use F5),
 thumbnails download whole files, and the trash is usually unavailable (use
 `D`).
@@ -167,7 +192,8 @@ thumbnails download whole files, and the trash is usually unavailable (use
   files as paths or `file://` URIs.
 - **Out of clils**: a terminal program cannot start a drag itself, so `o` opens
   the selection in a small helper window (`ripdrag` or `dragon-drop`) from
-  which you drag the files wherever you want.
+  which you drag the files wherever you want. On macOS, without one of those
+  helpers, `o` shows the selection in a Finder window to drag from.
 
 ## Theme
 
@@ -192,6 +218,10 @@ startup and the built-in theme is used.
 - Thumbnail cache: `~/.cache/clils/thumbs`
 - Bookmarks: `~/.config/clils/bookmarks`
 - Theme: `~/.config/clils/theme.toml`
+- Network mount points (macOS): `~/.local/share/clils/mounts`
+
+The same folders are used on macOS, not `~/Library`; `XDG_CONFIG_HOME`,
+`XDG_CACHE_HOME` and `XDG_DATA_HOME` are honored on both systems.
 
 Pasting never overwrites: a name that already exists gets a ` (copy)` suffix.
 

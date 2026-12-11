@@ -33,7 +33,8 @@ const USAGE: &str = r#"clils — a terminal file browser with thumbnails
 Usage: clils [OPTIONS] [FOLDER | ADDRESS]
 
 ADDRESS is a network location such as sftp://user@host/path,
-smb://host/share or nfs://host/path (opened through GVfs).
+smb://host/share or nfs://host/path (opened through GVfs on Linux and
+through the system's mount tools and sshfs on macOS).
 
 Options:
   -p, --protocol <auto|sixel|kitty|blocks|iterm2>
@@ -218,7 +219,7 @@ fn main() -> io::Result<()> {
             Err(e) => break Err(e),
         }
         if let Some(uri) = app.pending_mount.take() {
-            // Hand the terminal to `gio mount` so it can ask for credentials.
+            // Hand the terminal to the mount tool so it can ask for credentials.
             let _ = execute!(
                 stdout(),
                 DisableMouseCapture,

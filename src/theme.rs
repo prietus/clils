@@ -178,7 +178,7 @@ pub fn get() -> &'static Theme {
 }
 
 pub fn file() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("clils").join("theme.toml"))
+    crate::fsops::config_dir().map(|d| d.join("theme.toml"))
 }
 
 /// Reads the theme file, if there is one. Must be called before the first
